@@ -201,7 +201,7 @@ async function step(state) {
 
     let signal = computeSignal(hist);
     const forceH = Number(process.env.FORCE_TRADE_HOURS) || 3;
-    if ((signal === null || signal <= 0) && pos.qty === 0 && symbol === symbols[0] && Date.now() - (state.lastOrderAt || state.startedAt) > forceH * 3600e3) signal = 1;
+    if ((signal === null || signal <= 0) && pos.qty === 0 && symbol === state.symbols[0] && Date.now() - (state.lastOrderAt || state.startedAt) > forceH * 3600e3) signal = 1;
     if (signal === null) continue; // Just started: hold what is open until there is a signal.
     const unitValue = price * unitMultiplierFor(symbol);
     const currentValue = pos.qty * unitValue;
