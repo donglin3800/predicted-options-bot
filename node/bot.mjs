@@ -24,6 +24,7 @@
 //   ONCE                             Set to "1" to run a single evaluation cycle and exit
 
 import { resolve } from 'node:path';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const COMMIT8_RE = /^[0-9a-f]{8}$/i;
@@ -41,7 +42,7 @@ const QTY_RULES = [
 ];
 const DEFAULT_DERIBIT_API_URL = 'https://www.deribit.com/api/v2/public';
 // How far the fast average must sit from the slow one, as a fraction, before the bot acts.
-const SIGNAL_THRESHOLD = 0.004;
+const SIGNAL_THRESHOLD = Number(process.env.SIGNAL_THRESHOLD) || 0.001;
 
 function qtyRuleFor(symbol) {
   const upper = symbol.toUpperCase();
@@ -160,6 +161,11 @@ function floorQty(qty, decimals) {
   return (Math.floor(qty * scale + 1e-9) / scale).toFixed(decimals);
 }
 
+
+const STATE_FILE = process.env.STATE_FILE || `bot-state-${ASSET_CLASS}.json`;
+function loadPersisted(state){try{const d=JSON.parse(readFileSync(STATE_FILE,'utf8'));for(const [k,v] of Object.entries(d.history||{}))state.history.set(k,v);state.lastOrderAt=d.lastOrderAt||0;}catch{}}
+function savePersisted(state){try{writeFileSync(STATE_FILE,JSON.stringify({history:Object.fromEntries(state.history),lastOrderAt:state.lastOrderAt||0}));}catch{}}
+
 async function step(state) {
   const [account, posList] = await Promise.all([
     apiJson(state.baseUrl, state.apiKey, '/v1/account'),
@@ -193,7 +199,9 @@ async function step(state) {
     if (hist.length > 32) hist.shift();
     state.history.set(symbol, hist);
 
-    const signal = computeSignal(hist);
+    let signal = computeSignal(hist);
+    const forceH = Number(process.env.FORCE_TRADE_HOURS) || 3;
+    if ((signal === null || signal <= 0) && pos.qty === 0 && symbol === symbols[0] && Date.now() - (state.lastOrderAt || state.startedAt) > forceH * 3600e3) signal = 1;
     if (signal === null) continue; // Just started: hold what is open until there is a signal.
     const unitValue = price * unitMultiplierFor(symbol);
     const currentValue = pos.qty * unitValue;
@@ -246,6 +254,7 @@ async function step(state) {
     const orderId = accepted.receipt?.order_id ?? accepted.order?.id ?? '';
     const sizeDesc = orderRequest.qty;
     console.log(`[${new Date().toISOString()}] ${orderRequest.side} ${sizeDesc} ${symbol} id=${clientOrderId} order=${orderId} status=${orderStatus}`);
+    state.lastOrderAt = Date.now();
   }
 }
 
@@ -282,12 +291,16 @@ async function main() {
     // Starts at the clock, so a restarted bot never reuses a client_order_id (predicted.gg refuses a reused one).
     seq: Math.floor(Date.now() / 1000),
     history: new Map(),
+    startedAt: Date.now(),
+    lastOrderAt: 0,
   };
+  loadPersisted(state);
   console.log(`Starting predicted-options-all-week-01 bot (asset_class=${ASSET_CLASS}, tif=${TIME_IN_FORCE}, symbols=${symbols.join(',')}, commit8=${commit8}, maxPosFrac=${maxPosFrac})`);
 
   while (true) {
     try {
       await step(state);
+      savePersisted(state);
     } catch (err) {
       console.error(`[${new Date().toISOString()}] cycle error: ${err.message}`);
     }
